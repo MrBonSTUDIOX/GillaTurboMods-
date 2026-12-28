@@ -1,0 +1,80 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-35" "build-tools;34.0.0"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Extract and validate Android project
+        run: |
+          test -s GillaTurboMods.zip || { echo "::error::GillaTurboMods.zip is missing or empty"; exit 1; }
+          mkdir extracted
+          unzip -q GillaTurboMods.zip -d extracted
+          mapfile -t settings_files < <(find extracted -name settings.gradle -not -path '*/__MACOSX/*')
+          if [ "${#settings_files[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one settings.gradle in GillaTurboMods.zip"
+            printf '%s\n' "${settings_files[@]}"
+            exit 1
+          fi
+          project_dir="$(dirname "${settings_files[0]}")"
+          test -f "$project_dir/build.gradle" || { echo "::error::Root build.gradle is missing"; exit 1; }
+          test -f "$project_dir/app/build.gradle" || { echo "::error::app/build.gradle is missing"; exit 1; }
+          test -d "$project_dir/app/src/main" || { echo "::error::Android source tree is missing"; exit 1; }
+          echo "PROJECT_DIR=$project_dir" >> "$GITHUB_ENV"
+
+      - name: Prepare Gradle wrapper
+        run: |
+          cd "$PROJECT_DIR"
+          if [ ! -f gradlew ]; then
+            gradle wrapper --gradle-version 8.9
+          fi
+          test -f gradlew || { echo "::error::Gradle wrapper was not generated"; exit 1; }
+          chmod +x gradlew
+
+      - name: Build debug APK
+        run: |
+          cd "$PROJECT_DIR"
+          ./gradlew assembleDebug --stacktrace
+
+      - name: Verify APK
+        run: |
+          apk="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$apk" || { echo "::error::app-debug.apk was not produced"; exit 1; }
+          unzip -t "$apk"
+          cp "$apk" GillaTurboMods-debug.apk
+          stat --printf='Verified APK: %n (%s bytes)\n' GillaTurboMods-debug.apk
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: GillaTurboMods-debug
+          path: GillaTurboMods-debug.apk
+          if-no-files-found: error
